@@ -4,7 +4,7 @@ version = "1.12.0"
 authors = ["Jeremy Soller <jeremy@system76.com>"]
 edition = "2024"
 license = "GPL-3.0-only"
-rust-version = "1.95"
+rust-version = "1.100"
 
 [dependencies]
 clap_lex = "0.7"
@@ -15,11 +15,12 @@ libc = "0.2"
 log = "0.4"
 open = "5.3.2"
 nvml-wrapper = { version = "0.12", optional = true }
-paste = "1"
 regex = "1"
 serde = { version = "1", features = ["serde_derive"] }
 sysinfo = { git = "https://github.com/jackpot51/sysinfo.git", branch = "redox-0.39" }
 tokio = { version = "1", features = ["sync"] }
+# Application icons
+freedesktop-icons = { package = "cosmic-freedesktop-icons", git = "https://github.com/pop-os/freedesktop-icons" }
 # Internationalization
 i18n-embed = { version = "0.16", features = [
     "fluent-system",
@@ -36,29 +37,38 @@ rustix = { version = "1", features = ["process"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 pciid-parser = "0.8"
 
-[dependencies.libcosmic]
+# GPUI and the shared COSMIC widgets. `cosmic-gpui` lives in cosmic-epoch-gpui, so
+# this component builds from inside that checkout.
+[dependencies.cosmic-gpui]
+path = "../cosmic-gpui"
+
+[dependencies.gpui]
+git = "https://github.com/DM-CA-AI-Agent/gpui"
+rev = "dae5f99965b8da7f845223060411f6ad9058de72"
+
+[dependencies.gpui_platform]
+git = "https://github.com/DM-CA-AI-Agent/gpui"
+rev = "dae5f99965b8da7f845223060411f6ad9058de72"
+features = ["font-kit", "x11"]
+
+[dependencies.cosmic-config]
 git = "https://github.com/pop-os/libcosmic.git"
 default-features = false
-features = ["about", "multi-window", "surface-message", "tokio", "winit"]
+features = ["macro"]
 
 [build-dependencies]
 xdgen = "0.1"
 
 [features]
 default = ["dbus-config", "nvml", "wayland", "wgpu"]
-dbus-config = ["libcosmic/dbus-config"]
+# `dbus-config` and `wgpu` no longer change anything. They stay so that existing
+# packaging commands keep working.
+dbus-config = []
 nvml = ["dep:nvml-wrapper"]
-wgpu = ["libcosmic/wgpu"]
-wayland = ["libcosmic/wayland"]
+wgpu = []
+wayland = ["gpui_platform/wayland"]
 
 [profile.release-with-debug]
 inherits = "release"
 debug = true
 
-# [patch.'https://github.com/pop-os/libcosmic']
-# libcosmic = { path = "../libcosmic" }
-# cosmic-config = { path = "../libcosmic/cosmic-config" }
-# cosmic-theme = { path = "../libcosmic/cosmic-theme" }
-# libcosmic = { git = "https://github.com/pop-os/libcosmic//", branch = "theme-v2" }
-# cosmic-config = { git = "https://github.com/pop-os/libcosmic//", branch = "theme-v2" }
-# cosmic-theme = { git = "https://github.com/pop-os/libcosmic//", branch = "theme-v2" }

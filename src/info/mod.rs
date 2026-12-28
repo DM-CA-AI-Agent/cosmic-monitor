@@ -1,7 +1,3 @@
-use cosmic::iced::{
-    futures::{SinkExt, Stream},
-    stream,
-};
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock},
@@ -14,10 +10,7 @@ use sysinfo::{
 };
 use tokio::sync::mpsc;
 
-use crate::{
-    Message,
-    graph::{GraphKind, ProcGraphKind},
-};
+use crate::graph::{GraphKind, ProcGraphKind};
 
 mod app;
 pub use self::app::*;
@@ -234,72 +227,31 @@ impl GraphItem {
     }
 }
 
-pub fn worker() -> impl Stream<Item = Message> {
-    stream::channel(16, async |mut output| {
-        let (tx, mut rx) = mpsc::channel(1);
+/// What the sampling threads report.
+pub enum Update {
+    /// A point for the graphs.
+    Graph(GraphItem),
+    /// The current state: totals, applications and processes.
+    Snapshot(GraphItem, Vec<ProcessItem>, Vec<ProcessItem>),
+}
 
-        //TODO: configurable refresh times
-        let processes_refresh = Duration::from_millis(3000);
-        let graph_refresh = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
+/// Starts the sampling threads. They stop once the receiver is dropped.
+pub fn worker() -> mpsc::Receiver<Update> {
+    let (tx, rx) = mpsc::channel(1);
 
-        let platform_lock = Arc::new(RwLock::new(default_platform()));
+    //TODO: configurable refresh times
+    let processes_refresh = Duration::from_millis(3000);
+    let graph_refresh = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
 
-        // Gather graph information
-        {
-            let platform_lock = platform_lock.clone();
-            let tx = tx.clone();
-            thread::spawn(move || {
-                // Ignore first samples so disk and network speeds are accurate
-                let mut ignore = 4;
-                let mut sys = System::new();
-                let mut components = Components::new();
-                let mut disks = Disks::new();
-                let mut networks = Networks::new();
-                loop {
-                    let time = Instant::now();
-                    sys.refresh_specifics(
-                        RefreshKind::nothing()
-                            .with_cpu(CpuRefreshKind::nothing().with_cpu_usage().with_frequency())
-                            .with_memory(MemoryRefreshKind::nothing().with_ram().with_swap()),
-                    );
-                    components.refresh(true);
-                    disks.refresh(true);
-                    networks.refresh(true);
-                    {
-                        let mut platform = platform_lock.write().unwrap();
-                        platform.refresh(false, &components);
-                    }
+    let platform_lock = Arc::new(RwLock::new(default_platform()));
 
-                    if ignore > 0 {
-                        ignore -= 1;
-                    } else {
-                        let message = {
-                            let platform = platform_lock.read().unwrap();
-                            Message::Graph(GraphItem::new(
-                                time,
-                                &sys,
-                                &components,
-                                &disks,
-                                &networks,
-                                &platform,
-                                graph_refresh,
-                            ))
-                        };
-
-                        match tx.blocking_send(message) {
-                            Ok(()) => {}
-                            Err(_) => break,
-                        }
-                    }
-                    thread::sleep(graph_refresh);
-                }
-            });
-        }
-
-        // Gather snapshot information
+    // Gather graph information
+    {
+        let platform_lock = platform_lock.clone();
+        let tx = tx.clone();
         thread::spawn(move || {
-            //TODO: refresh users periodically?
-            let users = Users::new_with_refreshed_list();
+            // Ignore first samples so disk and network speeds are accurate
+            let mut ignore = 4;
             let mut sys = System::new();
             let mut components = Components::new();
             let mut disks = Disks::new();
@@ -309,98 +261,144 @@ pub fn worker() -> impl Stream<Item = Message> {
                 sys.refresh_specifics(
                     RefreshKind::nothing()
                         .with_cpu(CpuRefreshKind::nothing().with_cpu_usage().with_frequency())
-                        .with_memory(MemoryRefreshKind::nothing().with_ram().with_swap())
-                        .with_processes(
-                            ProcessRefreshKind::nothing()
-                                .with_cmd(UpdateKind::OnlyIfNotSet)
-                                .with_cpu()
-                                .with_disk_usage()
-                                .with_exe(UpdateKind::OnlyIfNotSet)
-                                .with_memory()
-                                .with_user(UpdateKind::OnlyIfNotSet),
-                        ),
+                        .with_memory(MemoryRefreshKind::nothing().with_ram().with_swap()),
                 );
                 components.refresh(true);
                 disks.refresh(true);
                 networks.refresh(true);
                 {
                     let mut platform = platform_lock.write().unwrap();
-                    platform.refresh(true, &components);
+                    platform.refresh(false, &components);
                 }
 
-                let message = {
-                    let platform = platform_lock.read().unwrap();
-                    let graph_item = GraphItem::new(
-                        time,
-                        &sys,
-                        &components,
-                        &disks,
-                        &networks,
-                        &platform,
-                        processes_refresh,
-                    );
-
-                    let processes = sys.processes();
-                    let mut apps = HashMap::new();
-                    let mut process_items = Vec::with_capacity(processes.len());
-                    for (_pid, process) in processes.iter() {
-                        // Do not show threads
-                        if process.thread_kind().is_some() {
-                            continue;
-                        }
-                        let item = ProcessItem::new(
-                            process,
+                if ignore > 0 {
+                    ignore -= 1;
+                } else {
+                    let message = {
+                        let platform = platform_lock.read().unwrap();
+                        Update::Graph(GraphItem::new(
+                            time,
                             &sys,
-                            &graph_item.gpus,
+                            &components,
+                            &disks,
+                            &networks,
                             &platform,
-                            &users,
-                            processes_refresh,
-                        );
-                        if let Some(app) = &item.app {
-                            let app_item = apps
-                                .entry((app.id.clone(), item.username.clone()))
-                                .or_insert_with(|| {
-                                    let mut app_item = ProcessItem::default();
-                                    app_item.app = Some(app.clone());
-                                    app_item.name = app.name.clone().unwrap_or_default();
-                                    app_item.username = item.username.clone();
-                                    app_item
-                                });
-                            app_item.cpu_usage += item.cpu_usage;
-                            app_item.disk_read += item.disk_read;
-                            app_item.disk_write += item.disk_write;
-                            app_item.disk_total += item.disk_total;
-                            for (gpu_id, info) in item.gpu_usages.iter() {
-                                app_item
-                                    .gpu_usages
-                                    .entry(*gpu_id)
-                                    .or_insert(ProcessGpuInfo::default())
-                                    .add(info);
-                            }
-                            app_item.gpu_total.add(&item.gpu_total);
-                            app_item.memory += item.memory;
-                        }
-                        process_items.push(item);
-                    }
-                    let mut app_items = Vec::with_capacity(apps.len());
-                    for ((_id, _user), mut app) in apps {
-                        app.generate_strings();
-                        app_items.push(app);
-                    }
-                    Message::Snapshot(graph_item, app_items, process_items)
-                };
+                            graph_refresh,
+                        ))
+                    };
 
-                match tx.blocking_send(message) {
-                    Ok(()) => {}
-                    Err(_) => break,
+                    match tx.blocking_send(message) {
+                        Ok(()) => {}
+                        Err(_) => break,
+                    }
                 }
-
-                thread::sleep(processes_refresh);
+                thread::sleep(graph_refresh);
             }
         });
+    }
 
-        while let Some(msg) = rx.recv().await {
-            output.send(msg).await.unwrap();
+    // Gather snapshot information
+    thread::spawn(move || {
+        //TODO: refresh users periodically?
+        let users = Users::new_with_refreshed_list();
+        let mut sys = System::new();
+        let mut components = Components::new();
+        let mut disks = Disks::new();
+        let mut networks = Networks::new();
+        loop {
+            let time = Instant::now();
+            sys.refresh_specifics(
+                RefreshKind::nothing()
+                    .with_cpu(CpuRefreshKind::nothing().with_cpu_usage().with_frequency())
+                    .with_memory(MemoryRefreshKind::nothing().with_ram().with_swap())
+                    .with_processes(
+                        ProcessRefreshKind::nothing()
+                            .with_cmd(UpdateKind::OnlyIfNotSet)
+                            .with_cpu()
+                            .with_disk_usage()
+                            .with_exe(UpdateKind::OnlyIfNotSet)
+                            .with_memory()
+                            .with_user(UpdateKind::OnlyIfNotSet),
+                    ),
+            );
+            components.refresh(true);
+            disks.refresh(true);
+            networks.refresh(true);
+            {
+                let mut platform = platform_lock.write().unwrap();
+                platform.refresh(true, &components);
+            }
+
+            let message = {
+                let platform = platform_lock.read().unwrap();
+                let graph_item = GraphItem::new(
+                    time,
+                    &sys,
+                    &components,
+                    &disks,
+                    &networks,
+                    &platform,
+                    processes_refresh,
+                );
+
+                let processes = sys.processes();
+                let mut apps = HashMap::new();
+                let mut process_items = Vec::with_capacity(processes.len());
+                for (_pid, process) in processes.iter() {
+                    // Do not show threads
+                    if process.thread_kind().is_some() {
+                        continue;
+                    }
+                    let item = ProcessItem::new(
+                        process,
+                        &sys,
+                        &graph_item.gpus,
+                        &platform,
+                        &users,
+                        processes_refresh,
+                    );
+                    if let Some(app) = &item.app {
+                        let app_item = apps
+                            .entry((app.id.clone(), item.username.clone()))
+                            .or_insert_with(|| {
+                                let mut app_item = ProcessItem::default();
+                                app_item.app = Some(app.clone());
+                                app_item.name = app.name.clone().unwrap_or_default();
+                                app_item.username = item.username.clone();
+                                app_item
+                            });
+                        app_item.cpu_usage += item.cpu_usage;
+                        app_item.disk_read += item.disk_read;
+                        app_item.disk_write += item.disk_write;
+                        app_item.disk_total += item.disk_total;
+                        for (gpu_id, info) in item.gpu_usages.iter() {
+                            app_item
+                                .gpu_usages
+                                .entry(*gpu_id)
+                                .or_insert(ProcessGpuInfo::default())
+                                .add(info);
+                        }
+                        app_item.gpu_total.add(&item.gpu_total);
+                        app_item.memory += item.memory;
+                    }
+                    process_items.push(item);
+                }
+                let mut app_items = Vec::with_capacity(apps.len());
+                for ((_id, _user), mut app) in apps {
+                    app.generate_strings();
+                    app_items.push(app);
+                }
+                Update::Snapshot(graph_item, app_items, process_items)
+            };
+
+            match tx.blocking_send(message) {
+                Ok(()) => {}
+                Err(_) => break,
+            }
+
+            thread::sleep(processes_refresh);
         }
-    })
+    });
+
+    rx
 }

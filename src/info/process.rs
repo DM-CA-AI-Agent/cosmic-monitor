@@ -1,20 +1,12 @@
-use std::{
-    borrow::Cow, cmp::Ordering, collections::HashMap, fmt, path::Path, sync::Arc, time::Duration,
-};
+use std::{cmp::Ordering, collections::HashMap, fmt, path::Path, sync::Arc, time::Duration};
 
-use cosmic::{
-    iced::{Alignment, Length},
-    widget::{
-        self, Icon,
-        table::{ItemCategory, ItemInterface},
-    },
-};
+use cosmic_gpui::Column;
 use humansize::{BINARY, DECIMAL, format_size};
 use regex::Regex;
 use sysinfo::{Pid, Process, System, Users};
 
 use super::{GpuId, GpuItem, Platform};
-use crate::{SelectedItem, fl, info::AppEntry};
+use crate::{app::SelectedItem, fl, info::AppEntry};
 
 fn best_name(p: &Process) -> String {
     // Name is truncated on Linux, try to fill in using cmdline or exe
@@ -127,20 +119,37 @@ impl ProcessCategory {
         ]
     }
 
-    pub fn data_align(&self) -> Alignment {
+    /// Whether the natural order of this column puts the largest value first.
+    pub fn largest_first(&self) -> bool {
+        matches!(
+            self,
+            Self::CPU
+                | Self::Memory
+                | Self::GpuUsage(..)
+                | Self::GpuUsageTotal
+                | Self::GpuVram(..)
+                | Self::GpuVramTotal
+                | Self::DiskRead
+                | Self::DiskWrite
+                | Self::DiskTotal
+        )
+    }
+
+    /// How a table shows this column.
+    pub fn column(&self) -> Column {
+        let title = self.to_string();
         match self {
-            Self::Name | Self::User | Self::Priority => Alignment::Start,
-            Self::App
-            | Self::PID
-            | Self::CPU
-            | Self::Memory
-            | Self::GpuUsage(..)
-            | Self::GpuUsageTotal
-            | Self::GpuVram(..)
-            | Self::GpuVramTotal
-            | Self::DiskRead
-            | Self::DiskWrite
-            | Self::DiskTotal => Alignment::End,
+            Self::App => Column::icon(title, 64.0),
+            Self::Name => Column::fill(title),
+            Self::User | Self::Priority => Column::text(title, 96.0),
+            Self::PID => Column::number(title, 96.0),
+            Self::CPU | Self::GpuUsageTotal => Column::number(title, 64.0),
+            Self::GpuUsage(..) => Column::number(title, 80.0),
+            Self::Memory | Self::DiskRead | Self::DiskWrite | Self::DiskTotal => {
+                Column::number(title, 96.0)
+            }
+            Self::GpuVramTotal => Column::number(title, 104.0),
+            Self::GpuVram(..) => Column::number(title, 112.0),
         }
     }
 }
@@ -169,23 +178,6 @@ impl fmt::Display for ProcessCategory {
                 Self::Priority => fl!("priority"),
             }
         )
-    }
-}
-
-impl ItemCategory for ProcessCategory {
-    fn width(&self) -> Length {
-        match self {
-            Self::App => Length::Fixed(64.0),
-            Self::Name => Length::Fill,
-            Self::User | Self::PID | Self::Priority => Length::Fixed(96.0),
-            Self::CPU | Self::GpuUsageTotal => Length::Fixed(64.0),
-            Self::GpuUsage(..) => Length::Fixed(80.0),
-            Self::Memory | Self::DiskRead | Self::DiskWrite | Self::DiskTotal => {
-                Length::Fixed(96.0)
-            }
-            Self::GpuVramTotal => Length::Fixed(104.0),
-            Self::GpuVram(..) => Length::Fixed(112.0),
-        }
     }
 }
 
@@ -361,20 +353,19 @@ impl ProcessItem {
         );
         self.strings.insert(
             ProcessCategory::Priority,
-            self.priority
-                .map_or("N/A".to_string(), |x| {
-                    if x < -7 {
-                        fl!("very-high")
-                    } else if x < -2 {
-                        fl!("high")
-                    } else if x < 3 {
-                        fl!("normal")
-                    } else if x < 7 {
-                        fl!("low")
-                    } else {
-                        fl!("very-low")
-                    }
-                }),
+            self.priority.map_or("N/A".to_string(), |x| {
+                if x < -7 {
+                    fl!("very-high")
+                } else if x < -2 {
+                    fl!("high")
+                } else if x < 3 {
+                    fl!("normal")
+                } else if x < 7 {
+                    fl!("low")
+                } else {
+                    fl!("very-low")
+                }
+            }),
         );
     }
 
@@ -418,32 +409,17 @@ impl ProcessItem {
     }
 }
 
-impl ItemInterface<ProcessCategory> for ProcessItem {
-    fn get_icon(&self, category: ProcessCategory) -> Option<Icon> {
-        match category {
-            ProcessCategory::App => {
-                let icon = self
-                    .app
-                    .as_ref()
-                    .and_then(|x| x.icon.as_ref())
-                    .map(|x| x.as_str())
-                    .unwrap_or("application-x-executable");
-                if Path::new(icon).is_absolute() {
-                    Some(widget::icon::from_path(icon.into()).icon().size(24))
-                } else {
-                    Some(widget::icon::from_name(icon).size(24).icon())
-                }
-            }
-            _ => None,
-        }
+impl ProcessItem {
+    /// Icon name or path for the application this process belongs to.
+    pub fn icon_name(&self) -> &str {
+        self.app
+            .as_ref()
+            .and_then(|x| x.icon.as_deref())
+            .unwrap_or("application-x-executable")
     }
 
-    //TODO: Use Cow<'a, str> instead so borrows of strings work
-    fn get_text(&self, category: ProcessCategory) -> Cow<'static, str> {
-        Cow::Owned(self.text(category).into())
-    }
-
-    fn compare(&self, other: &Self, category: ProcessCategory) -> Ordering {
+    /// Orders two items by `category`, in that column's natural direction.
+    pub fn compare(&self, other: &Self, category: ProcessCategory) -> Ordering {
         match category {
             ProcessCategory::App => match (
                 self.app.as_ref().and_then(|x| x.name.as_ref()),

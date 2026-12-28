@@ -1136,6 +1136,8 @@ dependencies = [
  "futures",
  "gpui",
  "log",
+ "unicode-segmentation",
+ "zeroize",
 ]
 
 [[package]]

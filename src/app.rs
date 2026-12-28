@@ -3,7 +3,7 @@
 //! Application state and everything that changes it.
 
 use cosmic_config::CosmicConfigEntry;
-use cosmic_gpui::{CosmicTheme, SearchChanged, SearchInput};
+use cosmic_gpui::{CosmicTheme, TextInput, TextInputEvent};
 use gpui::{AsyncApp, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Window, prelude::*};
 use itertools::Itertools;
 use regex::{Regex, RegexBuilder};
@@ -98,8 +98,8 @@ pub struct Monitor {
     pub visible: Rc<Vec<ProcessItem>>,
     /// The sort column, and whether its natural order is reversed.
     pub sort: (ProcessCategory, bool),
-    pub app_search: Entity<SearchInput>,
-    pub process_search: Entity<SearchInput>,
+    pub app_search: Entity<TextInput>,
+    pub process_search: Entity<TextInput>,
     pub selected: Option<SelectedItem>,
     pub dialog: Option<Dialog>,
     pub cpu_graph: ProcGraphKind,
@@ -121,8 +121,8 @@ impl Monitor {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = |cx: &mut Context<Self>| {
-            let input = cx.new(|cx| SearchInput::new(fl!("search-processes"), cx));
-            cx.subscribe(&input, |this, _, _: &SearchChanged, cx| {
+            let input = cx.new(|cx| TextInput::new(fl!("search-processes"), cx));
+            cx.subscribe(&input, |this, _, _: &TextInputEvent, cx| {
                 this.update_visible(cx);
                 cx.notify();
             })
@@ -224,7 +224,7 @@ impl Monitor {
         cx.notify();
     }
 
-    pub fn search(&self) -> &Entity<SearchInput> {
+    pub fn search(&self) -> &Entity<TextInput> {
         if self.page == NavPage::Applications {
             &self.app_search
         } else {

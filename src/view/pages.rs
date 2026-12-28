@@ -48,7 +48,12 @@ pub fn table(this: &Monitor, cx: &mut Context<Monitor>) -> AnyElement {
         .flex_1()
         .min_h_0()
         .gap_3()
-        .child(div().flex().justify_center().child(this.search().clone()))
+        .child(
+            div()
+                .flex()
+                .justify_center()
+                .child(div().w(px(360.0)).child(this.search().clone())),
+        )
         .child(
             div()
                 .id("table-scroll")

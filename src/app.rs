@@ -121,7 +121,8 @@ impl Monitor {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = |cx: &mut Context<Self>| {
-            let input = cx.new(|cx| TextInput::new(fl!("search-processes"), cx));
+            let input =
+                cx.new(|cx| TextInput::new(fl!("search-processes"), cx).keep_text_on_escape());
             cx.subscribe(&input, |this, _, _: &TextInputEvent, cx| {
                 this.update_visible(cx);
                 cx.notify();

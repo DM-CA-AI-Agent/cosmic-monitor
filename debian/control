@@ -8,6 +8,8 @@ Build-Depends:
     pkg-config,
     rust-all,
     libxkbcommon-dev,
+    libfontconfig-dev,
+    libxkbcommon-x11-dev,
 Standards-Version: 4.6.2
 Homepage: https://github.com/pop-os/cosmic-monitor
 
